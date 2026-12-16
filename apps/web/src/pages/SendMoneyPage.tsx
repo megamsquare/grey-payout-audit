@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { apiFetch, Quote, Recipient, RejectedError, Transfer, TransferListItem, Wallet } from '../api/client';
 
+const WALLET_CURRENCY = 'USD';
+
 const formatMoney = (amount: number, currency: string) =>
   amount.toLocaleString('en-US', { style: 'currency', currency });
 
@@ -13,10 +15,9 @@ const statusLabel = (status: Transfer['status']) => {
 const errorMessage = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export function SendMoneyPage() {
-  const [wallets, setWallets] = useState<Wallet[]>([]);
+  const [wallet, setWallet] = useState<Wallet | null>(null);
   const [recipients, setRecipients] = useState<Recipient[]>([]);
   const [transfers, setTransfers] = useState<TransferListItem[]>([]);
-  const [walletId, setWalletId] = useState('');
   const [recipientId, setRecipientId] = useState('');
   const [amount, setAmount] = useState('50');
   const [quote, setQuote] = useState<Quote | null>(null);
@@ -27,7 +28,6 @@ export function SendMoneyPage() {
   const attemptKey = useRef<string | null>(null);
   const latestQuoteRequest = useRef(0);
 
-  const wallet = wallets.find((w) => w.id === walletId);
   const recipient = recipients.find((r) => r.id === recipientId);
 
   const loadData = async () => {
@@ -36,10 +36,9 @@ export function SendMoneyPage() {
       apiFetch<{ recipients: Recipient[] }>('/recipients'),
       apiFetch<{ transfers: TransferListItem[] }>('/transfers')
     ]);
-    setWallets(w.wallets);
+    setWallet(w.wallets.find(({ currency }) => currency === WALLET_CURRENCY) ?? null);
     setRecipients(r.recipients);
     setTransfers(t.transfers);
-    setWalletId((current) => current || w.wallets[0]?.id || '');
     setRecipientId((current) => current || r.recipients[0]?.id || '');
   };
 
@@ -138,25 +137,6 @@ export function SendMoneyPage() {
 
       <div style={{ display: 'grid', gap: 12, marginBottom: 24 }}>
         <label>
-          From wallet
-          <select
-            value={walletId}
-            disabled={sending}
-            onChange={(e) => {
-              setWalletId(e.target.value);
-              clearQuote();
-            }}
-            style={{ display: 'block', width: '100%', padding: 10, marginTop: 4 }}
-          >
-            {wallets.map((w) => (
-              <option key={w.id} value={w.id}>
-                {w.currency} — {formatMoney(w.balance, w.currency)}
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <label>
           Recipient
           <select
             value={recipientId}
@@ -176,7 +156,7 @@ export function SendMoneyPage() {
         </label>
 
         <label>
-          Amount{wallet && ` (${wallet.currency})`}
+          Amount ({WALLET_CURRENCY})
           <input
             type="number"
             value={amount}
