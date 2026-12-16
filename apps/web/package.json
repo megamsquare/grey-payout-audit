@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite --port 3000",
-    "build": "vite build"
+    "build": "tsc --noEmit --strict --skipLibCheck --target es2022 --module esnext --moduleResolution bundler --jsx react-jsx --types vite/client src/main.tsx && vite build"
   },
   "dependencies": {
     "react": "^18.3.1",
