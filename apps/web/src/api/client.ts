@@ -8,9 +8,9 @@ export async function apiFetch(path: string, options: RequestInit = {}) {
       ...(options.headers || {})
     }
   });
-  const data = await res.json();
   if (!res.ok) {
-    throw new Error(data.error || 'Request failed');
+    const data = await res.json().catch(() => null);
+    throw new Error(data?.error || `Request failed (${res.status})`);
   }
-  return data;
+  return res.json();
 }

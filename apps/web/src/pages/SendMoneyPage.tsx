@@ -10,6 +10,7 @@ export function SendMoneyPage() {
   const [quote, setQuote] = useState<any>(null);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
 
   const loadData = async () => {
     const [w, r, t] = await Promise.all([
@@ -52,23 +53,33 @@ export function SendMoneyPage() {
     setError(null);
     setSuccess(null);
     if (!wallets[0] || !quote) return;
+    setSending(true);
     try {
-      await apiFetch('/transfers', {
+      const { transfer } = await apiFetch('/transfers', {
         method: 'POST',
+        headers: { 'Idempotency-Key': crypto.randomUUID() },
         body: JSON.stringify({
           senderWalletId: wallets[0].id,
           recipientId,
           quoteId: quote.quoteId,
-          amount: Number(amount),
-          fee: quote.fee,
-          exchangeRate: quote.rate
+          amount: Number(amount)
         })
       });
-      setSuccess('Transfer sent successfully!');
-      await loadData();
+      if (transfer.status === 'FAILED') {
+        setError('The transfer failed and your wallet was refunded.');
+      } else if (transfer.status === 'COMPLETED') {
+        setSuccess('Transfer completed.');
+      } else if (transfer.status === 'SUBMITTED') {
+        setSuccess('Transfer submitted. The payout is on its way.');
+      } else {
+        setSuccess('We are confirming this transfer with the bank. Please do not send it again.');
+      }
     } catch (e: any) {
       setError(e.message);
     }
+    setQuote(null);
+    await loadData().catch((e) => setError(e.message));
+    setSending(false);
   };
 
   const primaryWallet = wallets[0];
@@ -101,7 +112,10 @@ export function SendMoneyPage() {
           Recipient
           <select
             value={recipientId}
-            onChange={(e) => setRecipientId(e.target.value)}
+            onChange={(e) => {
+              setRecipientId(e.target.value);
+              setQuote(null);
+            }}
             style={{ display: 'block', width: '100%', padding: 10, marginTop: 4 }}
           >
             {recipients.map((r) => (
@@ -117,7 +131,10 @@ export function SendMoneyPage() {
           <input
             type="number"
             value={amount}
-            onChange={(e) => setAmount(e.target.value)}
+            onChange={(e) => {
+              setAmount(e.target.value);
+              setQuote(null);
+            }}
             style={{ display: 'block', width: '100%', padding: 10, marginTop: 4, boxSizing: 'border-box' }}
           />
         </label>
@@ -133,9 +150,10 @@ export function SendMoneyPage() {
             <div>Recipient Gets: <strong>{quote.payoutAmount.toLocaleString()}</strong></div>
             <button
               onClick={handleSend}
+              disabled={sending}
               style={{ marginTop: 12, width: '100%', padding: 12, background: '#0f172a', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer' }}
             >
-              Confirm & Send
+              {sending ? 'Sending…' : 'Confirm & Send'}
             </button>
           </div>
         )}

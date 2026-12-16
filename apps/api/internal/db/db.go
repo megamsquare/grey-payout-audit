@@ -41,7 +41,7 @@ func MigrateAndSeed(db *sql.DB) {
 		id UUID PRIMARY KEY,
 		user_id UUID NOT NULL REFERENCES users(id),
 		currency VARCHAR(3) NOT NULL,
-		balance DOUBLE PRECISION NOT NULL
+		balance_minor BIGINT NOT NULL
 	);
 
 	CREATE TABLE IF NOT EXISTS recipients (
@@ -60,19 +60,55 @@ func MigrateAndSeed(db *sql.DB) {
 		expires_at TIMESTAMPTZ NOT NULL
 	);
 
+	ALTER TABLE fx_quotes
+		ADD COLUMN IF NOT EXISTS user_id UUID REFERENCES users(id),
+		ADD COLUMN IF NOT EXISTS amount_minor BIGINT,
+		ADD COLUMN IF NOT EXISTS fee_minor BIGINT,
+		ADD COLUMN IF NOT EXISTS used_at TIMESTAMPTZ;
+
 	CREATE TABLE IF NOT EXISTS transfers (
 		id UUID PRIMARY KEY,
 		user_id UUID NOT NULL REFERENCES users(id),
 		wallet_id UUID NOT NULL REFERENCES wallets(id),
 		recipient_id UUID NOT NULL REFERENCES recipients(id),
-		amount DOUBLE PRECISION NOT NULL,
-		fee DOUBLE PRECISION NOT NULL,
+		amount_minor BIGINT NOT NULL,
+		fee_minor BIGINT NOT NULL,
 		exchange_rate DOUBLE PRECISION NOT NULL,
-		payout_amount DOUBLE PRECISION NOT NULL,
+		payout_amount_minor BIGINT NOT NULL,
 		status VARCHAR(32) NOT NULL,
 		provider_ref TEXT,
 		created_at TIMESTAMPTZ DEFAULT NOW()
-	);`
+	);
+
+	CREATE TABLE IF NOT EXISTS idempotency_keys (
+		user_id UUID NOT NULL REFERENCES users(id),
+		key TEXT NOT NULL,
+		request_hash TEXT NOT NULL,
+		transfer_id UUID NOT NULL REFERENCES transfers(id) DEFERRABLE INITIALLY DEFERRED,
+		created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+		UNIQUE (user_id, key)
+	);
+
+	-- Converts databases created with decimal amounts. The rename makes each block run once.
+	DO $$
+	BEGIN
+		IF EXISTS (SELECT 1 FROM information_schema.columns
+			WHERE table_schema = current_schema() AND table_name = 'wallets' AND column_name = 'balance') THEN
+			ALTER TABLE wallets ALTER COLUMN balance TYPE BIGINT USING ROUND(balance::numeric * 100);
+			ALTER TABLE wallets RENAME COLUMN balance TO balance_minor;
+		END IF;
+
+		IF EXISTS (SELECT 1 FROM information_schema.columns
+			WHERE table_schema = current_schema() AND table_name = 'transfers' AND column_name = 'amount') THEN
+			ALTER TABLE transfers
+				ALTER COLUMN amount TYPE BIGINT USING ROUND(amount::numeric * 100),
+				ALTER COLUMN fee TYPE BIGINT USING ROUND(fee::numeric * 100),
+				ALTER COLUMN payout_amount TYPE BIGINT USING ROUND(payout_amount::numeric * 100);
+			ALTER TABLE transfers RENAME COLUMN amount TO amount_minor;
+			ALTER TABLE transfers RENAME COLUMN fee TO fee_minor;
+			ALTER TABLE transfers RENAME COLUMN payout_amount TO payout_amount_minor;
+		END IF;
+	END $$;`
 
 	if _, err := db.Exec(schema); err != nil {
 		log.Fatalf("migration failed: %v", err)
@@ -84,9 +120,9 @@ func MigrateAndSeed(db *sql.DB) {
 		('22222222-2222-2222-2222-222222222222', 'tunde@grey.co', 'Tunde Bakare')
 	ON CONFLICT (id) DO NOTHING;
 
-	INSERT INTO wallets (id, user_id, currency, balance) VALUES
-		('aaaa1111-1111-1111-1111-111111111111', '11111111-1111-1111-1111-111111111111', 'USD', 1000.00),
-		('bbbb2222-2222-2222-2222-222222222222', '22222222-2222-2222-2222-222222222222', 'USD', 5000.00)
+	INSERT INTO wallets (id, user_id, currency, balance_minor) VALUES
+		('aaaa1111-1111-1111-1111-111111111111', '11111111-1111-1111-1111-111111111111', 'USD', 100000),
+		('bbbb2222-2222-2222-2222-222222222222', '22222222-2222-2222-2222-222222222222', 'USD', 500000)
 	ON CONFLICT (id) DO NOTHING;
 
 	INSERT INTO recipients (id, user_id, bank_name, account_number, currency) VALUES
