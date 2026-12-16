@@ -199,8 +199,8 @@ Short file names used below:
 - What was wrong: The page always used the first wallet and always asked for a USD quote.
 - Why it matters: Users can hold wallets in several currencies.
 - What it could cause: The first wallet is GHS. A "$100" send takes 100 GHS from it but pays out as if it were $100.
-- Fix: The user picks the wallet, and the quote uses its currency.
-- Commit: `2d688c2`
+- Fix: The page finds the user's USD wallet by its currency instead of taking the first one. Only USD is supported for now, so there is no wallet list.
+- Commit: `2d688c2` and `e443942`
 
 #### 21. One extra query per transfer
 
@@ -309,7 +309,7 @@ Short file names used below:
 - What was wrong: The page showed whichever quote arrived last. It also kept the old quote when the amount changed.
 - Why it matters: The user could agree to the wrong figures.
 - What it could cause: The user changes $50 to $500 but still sees 79,025 NGN instead of 790,250 NGN.
-- Fix: Changing the wallet, recipient or amount clears the quote. Late replies are ignored.
+- Fix: Changing the recipient or amount clears the quote. Late replies are ignored.
 - Commit: `2d688c2`
 
 #### 33. Dollar signs on every amount
@@ -381,4 +381,4 @@ Short file names used below:
 | 9. Provider 504 | Pass: `UNKNOWN`, money held, 1 payout, no resend |
 | 10. 30s provider delay | Pass: returned in 10s, wallets still responded |
 | 11. Webhook | Pass: 401, one refund from 5 calls, 409, 404 |
-| UI in Chrome | Pass: wallet selector, quote, one request from two clicks, button disabled, real status, balance updated |
+| UI in Chrome | Pass: USD wallet, quote, one request from two clicks, button disabled, real status, balance updated |
