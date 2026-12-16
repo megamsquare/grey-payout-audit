@@ -3,11 +3,13 @@
 Line numbers refer to the starting commit `2acae26`, unless an entry says otherwise. Issues 7, 8 and 28 were introduced by the first hardening commit, `439a0fa`, so their line numbers refer to that commit.
 
 Short file names used below:
+
 - `main.go` is `apps/api/cmd/server/main.go`.
 - `transfer.go`, `db.go`, `client.go`, `bus.go` and `quote_cache.go` are under `apps/api/internal/`.
 - `SendMoneyPage.tsx` and `client.ts` are under `apps/web/src/`.
 
 ## Decisions
+
 - X-User-Id is the authenticated user id, set by a trusted gateway.
 - One wallet per currency per user.
 - The payout provider is external and may not dedupe; a 504, 5xx or timeout = UNKNOWN, money held, no refund, no resend.
@@ -17,6 +19,7 @@ Short file names used below:
 ### Critical
 
 #### 1. Provider called before the debit was saved
+
 - Where: `transfer.go`, `ExecuteTransfer` (lines 84-107)
 - What was wrong: The provider was called inside an open database transaction. Any later error, or a 504 from the provider, undid the debit.
 - Why it matters: A payout cannot be undone by a database rollback.
@@ -25,6 +28,7 @@ Short file names used below:
 - Commit: `439a0fa`
 
 #### 2. No ownership check on wallets and recipients
+
 - Where: `transfer.go`, `ExecuteTransfer` (lines 60 and 71)
 - What was wrong: Wallets and recipients were looked up by id only. The user id was not checked.
 - Why it matters: Anyone who knew a wallet id could spend from it.
@@ -33,6 +37,7 @@ Short file names used below:
 - Commit: `439a0fa`
 
 #### 3. Amount, fee and rate trusted from the request
+
 - Where: `main.go`, `POST /api/transfers` (lines 189-191); `transfer.go`, `ExecuteTransfer` (lines 65 and 82)
 - What was wrong: The server used the amount, fee and rate sent by the client. Negative amounts were accepted.
 - Why it matters: The client could choose its own price, or add money to a wallet.
@@ -41,6 +46,7 @@ Short file names used below:
 - Commit: `439a0fa`
 
 #### 4. Parallel sends could overdraw a wallet
+
 - Where: `transfer.go`, `ExecuteTransfer` (lines 60-76)
 - What was wrong: The balance was read first and debited later. Two requests could both pass the check.
 - Why it matters: The wallet could go below zero.
@@ -49,6 +55,7 @@ Short file names used below:
 - Commit: `439a0fa`
 
 #### 5. Idempotency keys kept in memory
+
 - Where: `transfer.go`, `processedKeys` and `ExecuteTransfer` (lines 37-50 and 122-126)
 - What was wrong: Keys were saved only after the send finished, and were lost on restart. They were also shared between users.
 - Why it matters: A repeated request could pay twice, and one user could receive another user's transfer details.
@@ -57,6 +64,7 @@ Short file names used below:
 - Commit: `439a0fa`
 
 #### 6. Webhook had no signature check
+
 - Where: `main.go`, `POST /webhooks/payout` (lines 216-235)
 - What was wrong: Anyone could call the webhook and set any status on any transfer.
 - Why it matters: Transfer status decides whether money is treated as sent or failed.
@@ -67,6 +75,7 @@ Short file names used below:
 ### High
 
 #### 7. Provider status ignored
+
 - Where: `transfer.go`, `ExecuteTransfer` (lines 147-158 in `439a0fa`)
 - What was wrong: Every accepted payout was saved as SUBMITTED, even when the provider said COMPLETED.
 - Why it matters: Finished transfers never looked finished.
@@ -75,6 +84,7 @@ Short file names used below:
 - Commit: `acd0392`
 
 #### 8. Wrong webhook header and secret name
+
 - Where: `main.go`, `run` setup and webhook handler (lines 79 and 278 in `439a0fa`)
 - What was wrong: The code read `X-Webhook-Signature` and `PAYOUT_WEBHOOK_SECRET`. The agreed names are `X-Signature` and `WEBHOOK_SECRET`.
 - Why it matters: Every real webhook would be refused.
@@ -83,6 +93,7 @@ Short file names used below:
 - Commit: `96323bb` and `c2537c5`
 
 #### 9. Retrying after a lost response could pay twice
+
 - Where: `SendMoneyPage.tsx`, `handleSend` (lines 51-72)
 - What was wrong: The page sent no idempotency key. If the response was lost, the user could only send again as a new request.
 - Why it matters: A network problem does not mean the payout failed.
@@ -91,6 +102,7 @@ Short file names used below:
 - Commit: `2d688c2`
 
 #### 10. Database read errors ignored
+
 - Where: `main.go`, the wallet, recipient and transfer lists (lines 73, 96 and 126)
 - What was wrong: Errors from reading rows were thrown away.
 - Why it matters: Wrong data looked like real data.
@@ -99,6 +111,7 @@ Short file names used below:
 - Commit: `6e058c7`
 
 #### 11. Raw database errors sent to clients
+
 - Where: `main.go`, all handlers (lines 59, 82, 107, 171, 209 and 231)
 - What was wrong: The text of internal errors was returned in the response.
 - Why it matters: It shows outsiders how the system is built.
@@ -107,6 +120,7 @@ Short file names used below:
 - Commit: `6e058c7`
 
 #### 12. Wallet rules missing from the database
+
 - Where: `db.go`, `MigrateAndSeed`, `wallets` table (lines 40-45)
 - What was wrong: The table allowed negative balances and several wallets in the same currency.
 - Why it matters: A bug anywhere else could save bad balances.
@@ -115,6 +129,7 @@ Short file names used below:
 - Commit: `3d85b62`
 
 #### 13. Quotes were never checked
+
 - Where: `transfer.go`, `ExecuteTransfer` (lines 42-130)
 - What was wrong: The quote id was accepted but never looked up.
 - Why it matters: Quotes expire after 30 seconds to protect against rate changes.
@@ -123,6 +138,7 @@ Short file names used below:
 - Commit: `439a0fa`
 
 #### 14. Made-up rate for unknown currency pairs
+
 - Where: `main.go`, `POST /api/quotes` (lines 157-160)
 - What was wrong: If no rate was found, the code used 1,500.
 - Why it matters: A missing rate must stop the quote, not invent a price.
@@ -131,6 +147,7 @@ Short file names used below:
 - Commit: `439a0fa`
 
 #### 15. Failed payouts were not refunded
+
 - Where: `main.go`, `POST /webhooks/payout` (lines 226-229)
 - What was wrong: A FAILED webhook changed the status but did not return the money.
 - Why it matters: The user paid for a transfer that never arrived.
@@ -139,6 +156,7 @@ Short file names used below:
 - Commit: `439a0fa`
 
 #### 16. No timeout on provider calls
+
 - Where: `client.go`, `SendPayout` (line 35)
 - What was wrong: The HTTP client could wait forever, and each wait held a database connection.
 - Why it matters: A slow provider could stop the whole API.
@@ -147,6 +165,7 @@ Short file names used below:
 - Commit: `439a0fa`
 
 #### 17. Money stored as decimals
+
 - Where: `db.go`, `MigrateAndSeed` (lines 44, 68, 69 and 71)
 - What was wrong: Balances and amounts used floating-point columns.
 - Why it matters: Floating-point numbers cannot hold most decimal amounts exactly.
@@ -155,6 +174,7 @@ Short file names used below:
 - Commit: `439a0fa`, with quotes completed in `1ff901b`
 
 #### 18. Every transfer announced as completed
+
 - Where: `transfer.go`, `ExecuteTransfer` (line 128)
 - What was wrong: The `transfer.completed` event was published whatever the status was.
 - Why it matters: Other systems would act on a result that had not happened.
@@ -165,6 +185,7 @@ Short file names used below:
 ### Medium
 
 #### 19. Webhook gave the wrong answer when nothing changed
+
 - Where: `main.go`, `POST /webhooks/payout` (lines 226-234)
 - What was wrong: An unknown transfer id still returned 200. The first hardening commit then returned 404 for both unknown and already final transfers.
 - Why it matters: The provider needs to know whether its update was applied.
@@ -173,6 +194,7 @@ Short file names used below:
 - Commit: `96323bb`
 
 #### 20. Only the first wallet could be used
+
 - Where: `SendMoneyPage.tsx`, `fetchQuote` and `handleSend` (lines 40, 54 and 59)
 - What was wrong: The page always used the first wallet and always asked for a USD quote.
 - Why it matters: Users can hold wallets in several currencies.
@@ -181,6 +203,7 @@ Short file names used below:
 - Commit: `2d688c2`
 
 #### 21. One extra query per transfer
+
 - Where: `main.go`, `GET /api/transfers` (lines 130-141)
 - What was wrong: Each transfer in the list ran its own recipient query, and errors were hidden.
 - Why it matters: The page gets slower and can silently lose details.
@@ -189,6 +212,7 @@ Short file names used below:
 - Commit: `6e058c7`
 
 #### 22. Fee and payout logic in the wrong place
+
 - Where: `main.go`, `POST /api/quotes` (lines 161-162); `transfer.go`, `ExecuteTransfer` (line 82)
 - What was wrong: The fee was worked out in the HTTP handler, and the payout was worked out in two places.
 - Why it matters: The two results could drift apart, and fees were not rounded.
@@ -197,6 +221,7 @@ Short file names used below:
 - Commit: `1ff901b`
 
 #### 23. Logs could not be traced
+
 - Where: `main.go` (line 241); `bus.go`, `GetBus` (line 25)
 - What was wrong: Logs were plain text with no request id. Failed requests were not logged.
 - Why it matters: Payment problems must be easy to trace.
@@ -205,6 +230,7 @@ Short file names used below:
 - Commit: `6e058c7`
 
 #### 24. Errors did not say which step failed
+
 - Where: `transfer.go`, `ExecuteTransfer` (lines 53-107)
 - What was wrong: Errors were passed on without saying where they came from.
 - Why it matters: It is hard to know whether money moved before the failure.
@@ -213,6 +239,7 @@ Short file names used below:
 - Commit: `6e058c7`
 
 #### 25. Missing indexes
+
 - Where: `db.go`, `MigrateAndSeed` (lines 34-75)
 - What was wrong: There were no indexes for finding a user's wallets, quotes or transfers.
 - Why it matters: These lookups slow down as the tables grow.
@@ -221,6 +248,7 @@ Short file names used below:
 - Commit: `6e058c7`, with a duplicate wallet index removed in `c2537c5`
 
 #### 26. Any website could call the API
+
 - Where: `main.go`, `withCORS` (line 20)
 - What was wrong: The allowed origin was `*`.
 - Why it matters: Only Grey's own web app should call the API from a browser.
@@ -229,6 +257,7 @@ Short file names used below:
 - Commit: `6e058c7`
 
 #### 27. No type checking in the web build
+
 - Where: `apps/web/package.json` (line 8); `SendMoneyPage.tsx` (lines 5-10)
 - What was wrong: API data was typed as `any`, and the build did not check types.
 - Why it matters: Mistakes in field names reach users.
@@ -237,6 +266,7 @@ Short file names used below:
 - Commit: `2d688c2`
 
 #### 28. A crash can leave a transfer PENDING
+
 - Where: `transfer.go`, `reserveTransfer` (line 243 in `439a0fa`)
 - What was wrong: The debit is saved before the provider is called. If the API stops in between, the transfer stays PENDING.
 - Why it matters: The money is held until someone settles the transfer.
@@ -245,6 +275,7 @@ Short file names used below:
 - Commit: none
 
 #### 29. No limits on request size or time
+
 - Where: `main.go`, the POST handlers (lines 152, 193 and 222) and server start (line 242)
 - What was wrong: Request bodies had no size limit and the server had no timeouts.
 - Why it matters: A few bad requests could use up the server.
@@ -253,6 +284,7 @@ Short file names used below:
 - Commit: `6e058c7`
 
 #### 30. Missing user header acted as Ada
+
 - Where: `main.go`, `getUserID` (lines 31-36)
 - What was wrong: A request without `X-User-Id` was treated as the seeded user Ada.
 - Why it matters: A gateway mistake would give access to a real account.
@@ -263,6 +295,7 @@ Short file names used below:
 ### Low
 
 #### 31. Misleading cache code
+
 - Where: `quote_cache.go`, `Set` and `Get` (lines 11 and 34-51)
 - What was wrong: A timestamp was saved but never used. The code to remove old entries could never run.
 - Why it matters: It looked as if rates expired, but they did not.
@@ -271,6 +304,7 @@ Short file names used below:
 - Commit: `6e058c7`
 
 #### 32. A slow quote could replace a newer one
+
 - Where: `SendMoneyPage.tsx`, `fetchQuote` (lines 32-49)
 - What was wrong: The page showed whichever quote arrived last. It also kept the old quote when the amount changed.
 - Why it matters: The user could agree to the wrong figures.
@@ -279,6 +313,7 @@ Short file names used below:
 - Commit: `2d688c2`
 
 #### 33. Dollar signs on every amount
+
 - Where: `SendMoneyPage.tsx` (lines 83, 116, 131, 132 and 157)
 - What was wrong: The page always showed `$` and "USD".
 - Why it matters: Amounts in other currencies were shown wrongly.
@@ -289,41 +324,49 @@ Short file names used below:
 ## Still needs improving
 
 ### Reconciliation for UNKNOWN and PENDING
+
 - Why it matters: These transfers hold the user's money until a webhook arrives. If none comes, the money stays held.
 - What the fix would be: A regular job that asks the provider for the result and settles the transfer. The provider needs a status API for this.
 
 ### Alerts on stuck payouts
+
 - Why it matters: Nobody is told when money is held for too long.
 - What the fix would be: An alert when a transfer stays PENDING, SUBMITTED or UNKNOWN past a set time.
 
 ### Automated tests
+
 - Why it matters: The checks below were run with temporary scripts. Nothing stops a later change from breaking them.
 - What the fix would be: Go tests against a real Postgres for money, retries, parallel sends and webhooks, run on every pull request.
 
 ### Event outbox
+
 - Why it matters: Events are sent after the commit. A crash in between loses the event.
 - What the fix would be: Save each event in the same transaction as the status change, and send it from a separate worker.
 
 ### Double-entry ledger
+
 - Why it matters: Balances are changed directly. There is no record to check them against.
 - What the fix would be: Record every debit, fee and refund as matching ledger entries, and check balances against them.
 
 ### Migrations outside startup
+
 - Why it matters: Schema changes and demo users run every time the API starts, in every environment.
 - What the fix would be: Numbered migrations run as a deploy step, with demo data only in development.
 
 ### Splitting SendMoneyPage
+
 - Why it matters: One file loads data, sends money and draws the page. That makes it hard to test.
 - What the fix would be: Move the sending logic into a hook, and split the form, quote and transfer list into components.
 
 ### Provider 429 handling
+
 - Why it matters: A 429 is refunded like any other clear 4xx. If the provider can still pay after a 429, money would be lost.
 - What the fix would be: Confirm with the provider that a 429 never pays out. If it can, treat it as UNKNOWN.
 
 ## How it was checked
 
 | Check | Result |
-|---|---|
+| --- | --- |
 | Go build and vet, API and mock provider | Pass |
 | Web build with type check | Pass |
 | `APP_ENV=production` without a secret | Refuses to start, with a clear error |
