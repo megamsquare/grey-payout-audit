@@ -90,7 +90,7 @@ func MigrateAndSeed(db *sql.DB) {
 		UNIQUE (user_id, key)
 	);
 
-	-- Converts databases created with decimal amounts. The rename makes each block run once.
+	-- Upgrades databases created by earlier versions. Each block runs once.
 	DO $$
 	BEGIN
 		IF EXISTS (SELECT 1 FROM information_schema.columns
@@ -108,6 +108,13 @@ func MigrateAndSeed(db *sql.DB) {
 			ALTER TABLE transfers RENAME COLUMN amount TO amount_minor;
 			ALTER TABLE transfers RENAME COLUMN fee TO fee_minor;
 			ALTER TABLE transfers RENAME COLUMN payout_amount TO payout_amount_minor;
+		END IF;
+
+		IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'wallets_balance_not_negative') THEN
+			ALTER TABLE wallets ADD CONSTRAINT wallets_balance_not_negative CHECK (balance_minor >= 0);
+		END IF;
+		IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'wallets_one_per_currency') THEN
+			ALTER TABLE wallets ADD CONSTRAINT wallets_one_per_currency UNIQUE (user_id, currency);
 		END IF;
 	END $$;`
 

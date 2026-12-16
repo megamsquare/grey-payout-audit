@@ -121,11 +121,10 @@ func loadQuote(tx *sql.Tx, in TransferInput) (*quoteTerms, error) {
 	var q quoteTerms
 	var amountMinor int64
 	var expiresAt time.Time
-	var usedAt sql.NullTime
 	err := tx.QueryRow(`
-		SELECT from_currency, to_currency, rate, amount_minor, fee_minor, payout_amount_minor, expires_at, used_at
-		FROM fx_quotes WHERE id = $1 AND user_id = $2 FOR UPDATE`, in.QuoteID, in.UserID).
-		Scan(&q.fromCurrency, &q.toCurrency, &q.rate, &amountMinor, &q.feeMinor, &q.payoutMinor, &expiresAt, &usedAt)
+		SELECT from_currency, to_currency, rate, amount_minor, fee_minor, payout_amount_minor, expires_at
+		FROM fx_quotes WHERE id = $1 AND user_id = $2`, in.QuoteID, in.UserID).
+		Scan(&q.fromCurrency, &q.toCurrency, &q.rate, &amountMinor, &q.feeMinor, &q.payoutMinor, &expiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("quote %w", ErrNotFound)
 	}
@@ -134,8 +133,6 @@ func loadQuote(tx *sql.Tx, in TransferInput) (*quoteTerms, error) {
 	}
 
 	switch {
-	case usedAt.Valid:
-		return nil, fmt.Errorf("%w: quote already used", ErrInvalidInput)
 	case !time.Now().Before(expiresAt):
 		return nil, fmt.Errorf("%w: quote expired", ErrInvalidInput)
 	case amountMinor != in.AmountMinor:
@@ -245,6 +242,18 @@ func reserveTransfer(db *sql.DB, in TransferInput) (string, *payout.PayoutReques
 		return "", nil, fmt.Errorf("%w: currencies do not match quote", ErrInvalidInput)
 	}
 
+	use, err := tx.Exec("UPDATE fx_quotes SET used_at = NOW() WHERE id = $1 AND used_at IS NULL", in.QuoteID)
+	if err != nil {
+		return "", nil, err
+	}
+	used, err := use.RowsAffected()
+	if err != nil {
+		return "", nil, err
+	}
+	if used == 0 {
+		return "", nil, fmt.Errorf("%w: quote already used", ErrInvalidInput)
+	}
+
 	debit, err := tx.Exec(
 		"UPDATE wallets SET balance_minor = balance_minor - $1 WHERE id = $2 AND user_id = $3 AND balance_minor >= $1",
 		in.AmountMinor+q.feeMinor, in.SenderWalletID, in.UserID,
@@ -258,10 +267,6 @@ func reserveTransfer(db *sql.DB, in TransferInput) (string, *payout.PayoutReques
 	}
 	if debited == 0 {
 		return "", nil, ErrInsufficientFunds
-	}
-
-	if _, err := tx.Exec("UPDATE fx_quotes SET used_at = NOW() WHERE id = $1", in.QuoteID); err != nil {
-		return "", nil, err
 	}
 
 	_, err = tx.Exec(`
