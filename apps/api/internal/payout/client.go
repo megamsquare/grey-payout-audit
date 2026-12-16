@@ -58,9 +58,6 @@ func SendPayout(req PayoutRequest) (*PayoutResponse, error) {
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return nil, err
 	}
-	if out.Status == "FAILED" {
-		return nil, fmt.Errorf("%w: provider returned status FAILED", ErrRejected)
-	}
 	return &out, nil
 }
 

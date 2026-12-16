@@ -21,9 +21,11 @@ var (
 func GetBus() *EventBus {
 	once.Do(func() {
 		instance = &EventBus{listeners: make(map[string][]Handler)}
-		instance.Subscribe("transfer.completed", func(p any) {
-			log.Printf("[EventBus] transfer.completed: %+v", p)
-		})
+		for _, event := range []string{"transfer.submitted", "transfer.unknown", "transfer.completed", "transfer.failed"} {
+			instance.Subscribe(event, func(p any) {
+				log.Printf("[EventBus] %s: %+v", event, p)
+			})
+		}
 	})
 	return instance
 }

@@ -177,7 +177,7 @@ func ExecuteTransfer(db *sql.DB, in TransferInput) (t *Transfer, created bool, e
 		return t, false, err
 	}
 
-	status, providerRef := StatusSubmitted, ""
+	status, providerRef := StatusUnknown, ""
 	res, err := payout.SendPayout(*req)
 	switch {
 	case errors.Is(err, payout.ErrRejected):
@@ -185,9 +185,16 @@ func ExecuteTransfer(db *sql.DB, in TransferInput) (t *Transfer, created bool, e
 		status = StatusFailed
 	case err != nil:
 		log.Printf("transfer %s: payout outcome unknown: %v", transferID, err)
-		status = StatusUnknown
 	default:
 		providerRef = res.ProviderRef
+		switch res.Status {
+		case "COMPLETED":
+			status = StatusCompleted
+		case "QUEUED":
+			status = StatusSubmitted
+		default:
+			log.Printf("transfer %s: unexpected provider status %q", transferID, res.Status)
+		}
 	}
 
 	t, err = UpdateStatus(db, transferID, status, providerRef, StatusPending)
