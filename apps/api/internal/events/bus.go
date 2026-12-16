@@ -1,7 +1,7 @@
 package events
 
 import (
-	"log"
+	"log/slog"
 	"sync"
 )
 
@@ -23,7 +23,7 @@ func GetBus() *EventBus {
 		instance = &EventBus{listeners: make(map[string][]Handler)}
 		for _, event := range []string{"transfer.submitted", "transfer.unknown", "transfer.completed", "transfer.failed"} {
 			instance.Subscribe(event, func(p any) {
-				log.Printf("[EventBus] %s: %+v", event, p)
+				slog.Info(event, "transfer", p)
 			})
 		}
 	})

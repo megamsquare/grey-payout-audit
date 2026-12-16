@@ -1,51 +1,19 @@
 package cache
 
-import (
-	"sync"
-	"time"
-)
-
-// QuoteCache stores frequently requested FX conversion pairs for fast quote lookups.
-type entry struct {
-	value     float64
-	timestamp time.Time
-}
-
+// QuoteCache holds the fixed FX rates. It is never written after creation, so reads need no lock.
 type QuoteCache struct {
-	mu      sync.RWMutex
-	store   map[string]entry
-	maxSize int
+	rates map[string]float64
 }
 
 func NewQuoteCache() *QuoteCache {
-	c := &QuoteCache{
-		store:   make(map[string]entry),
-		maxSize: 100,
-	}
-	c.Set("USD:NGN", 1580.50)
-	c.Set("USD:KES", 129.25)
-	c.Set("USD:GHS", 15.40)
-	return c
+	return &QuoteCache{rates: map[string]float64{
+		"USD:NGN": 1580.50,
+		"USD:KES": 129.25,
+		"USD:GHS": 15.40,
+	}}
 }
 
-func (c *QuoteCache) Set(key string, val float64) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if len(c.store) >= c.maxSize {
-		for k := range c.store {
-			delete(c.store, k)
-			break
-		}
-	}
-	c.store[key] = entry{value: val, timestamp: time.Now()}
-}
-
-func (c *QuoteCache) Get(key string) (float64, bool) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	e, ok := c.store[key]
-	if !ok {
-		return 0, false
-	}
-	return e.value, true
+func (c *QuoteCache) Get(pair string) (float64, bool) {
+	rate, ok := c.rates[pair]
+	return rate, ok
 }

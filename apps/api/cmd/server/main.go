@@ -1,15 +1,19 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/google/uuid"
 	"grey-payout-api/internal/cache"
@@ -17,9 +21,23 @@ import (
 	"grey-payout-api/internal/service"
 )
 
-func withCORS(next http.Handler) http.Handler {
+const maxBodyBytes = 1 << 20
+
+var errUnauthorized = errors.New("unauthorized")
+
+type requestIDKey struct{}
+
+func withRequestID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
+		id := uuid.NewString()
+		w.Header().Set("X-Request-Id", id)
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), requestIDKey{}, id)))
+	})
+}
+
+func withCORS(origin string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", origin)
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-User-Id, Idempotency-Key")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 		if r.Method == http.MethodOptions {
@@ -30,11 +48,25 @@ func withCORS(next http.Handler) http.Handler {
 	})
 }
 
-func getUserID(r *http.Request) string {
-	if id := r.Header.Get("X-User-Id"); id != "" {
-		return id
+// handle limits the request body and turns a returned error into one log line and one response.
+func handle(h func(http.ResponseWriter, *http.Request) error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+		if err := h(w, r); err != nil {
+			writeError(w, r, err)
+		}
 	}
-	return "11111111-1111-1111-1111-111111111111"
+}
+
+// withUser passes on the user ID that the gateway sets in X-User-Id.
+func withUser(h func(w http.ResponseWriter, r *http.Request, userID string) error) http.HandlerFunc {
+	return handle(func(w http.ResponseWriter, r *http.Request) error {
+		id, err := uuid.Parse(r.Header.Get("X-User-Id"))
+		if err != nil {
+			return &service.Error{Kind: errUnauthorized, Message: "X-User-Id is missing or malformed"}
+		}
+		return h(w, r, id.String())
+	})
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -43,19 +75,37 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func writeServiceError(w http.ResponseWriter, err error) {
-	status := http.StatusInternalServerError
-	switch {
-	case errors.Is(err, service.ErrInvalidInput):
-		status = http.StatusBadRequest
-	case errors.Is(err, service.ErrNotFound):
-		status = http.StatusNotFound
-	case errors.Is(err, service.ErrKeyReused), errors.Is(err, service.ErrAlreadySettled):
-		status = http.StatusConflict
-	case errors.Is(err, service.ErrInsufficientFunds):
-		status = http.StatusUnprocessableEntity
+func writeError(w http.ResponseWriter, r *http.Request, err error) {
+	status, message, level := http.StatusInternalServerError, "internal error", slog.LevelError
+
+	var known *service.Error
+	if errors.As(err, &known) {
+		message, level = known.Message, slog.LevelWarn
+		switch known.Kind {
+		case service.ErrInvalidInput:
+			status = http.StatusBadRequest
+		case errUnauthorized:
+			status = http.StatusUnauthorized
+		case service.ErrNotFound:
+			status = http.StatusNotFound
+		case service.ErrConflict:
+			status = http.StatusConflict
+		case service.ErrInsufficientFunds:
+			status = http.StatusUnprocessableEntity
+		}
 	}
-	writeJSON(w, status, map[string]string{"error": err.Error()})
+
+	slog.Log(r.Context(), level, "request failed",
+		"request_id", r.Context().Value(requestIDKey{}),
+		"method", r.Method, "path", r.URL.Path, "status", status, "error", err)
+	writeJSON(w, status, map[string]string{"error": message})
+}
+
+func parseJSON(body io.Reader, v any) error {
+	if err := json.NewDecoder(body).Decode(v); err != nil {
+		return fmt.Errorf("parse body: %w: %w", err, &service.Error{Kind: service.ErrInvalidInput, Message: "invalid JSON body"})
+	}
+	return nil
 }
 
 // validSignature expects the hex HMAC-SHA256 of the raw body.
@@ -69,15 +119,35 @@ func validSignature(body []byte, signature, secret string) bool {
 	return hmac.Equal(got, mac.Sum(nil))
 }
 
+func envOr(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
 func main() {
-	conn := db.Connect()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{AddSource: true})))
+	if err := run(); err != nil {
+		slog.Error("server stopped", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	conn, err := db.Connect()
+	if err != nil {
+		return err
+	}
 	defer conn.Close()
-	db.MigrateAndSeed(conn)
+	if err := db.MigrateAndSeed(conn); err != nil {
+		return err
+	}
 
 	webhookSecret := os.Getenv("WEBHOOK_SECRET")
 	if webhookSecret == "" {
 		webhookSecret = "local-webhook-secret"
-		log.Print("WARNING: WEBHOOK_SECRET is not set, using the local default")
+		slog.Warn("WEBHOOK_SECRET is not set, using the local default")
 	}
 
 	quoteCache := cache.NewQuoteCache()
@@ -87,11 +157,10 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 
-	mux.HandleFunc("GET /api/wallets", func(w http.ResponseWriter, r *http.Request) {
-		rows, err := conn.Query("SELECT id, user_id, currency, balance_minor FROM wallets WHERE user_id = $1", getUserID(r))
+	mux.HandleFunc("GET /api/wallets", withUser(func(w http.ResponseWriter, r *http.Request, userID string) error {
+		rows, err := conn.Query("SELECT id, user_id, currency, balance_minor FROM wallets WHERE user_id = $1 ORDER BY currency", userID)
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
+			return fmt.Errorf("list wallets: query: %w", err)
 		}
 		defer rows.Close()
 
@@ -105,18 +174,23 @@ func main() {
 		for rows.Next() {
 			var wl Wallet
 			var balanceMinor int64
-			_ = rows.Scan(&wl.ID, &wl.UserID, &wl.Currency, &balanceMinor)
+			if err := rows.Scan(&wl.ID, &wl.UserID, &wl.Currency, &balanceMinor); err != nil {
+				return fmt.Errorf("list wallets: scan: %w", err)
+			}
 			wl.Balance = service.ToMajor(balanceMinor)
 			wallets = append(wallets, wl)
 		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("list wallets: read rows: %w", err)
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"wallets": wallets})
-	})
+		return nil
+	}))
 
-	mux.HandleFunc("GET /api/recipients", func(w http.ResponseWriter, r *http.Request) {
-		rows, err := conn.Query("SELECT id, bank_name, account_number, currency FROM recipients WHERE user_id = $1", getUserID(r))
+	mux.HandleFunc("GET /api/recipients", withUser(func(w http.ResponseWriter, r *http.Request, userID string) error {
+		rows, err := conn.Query("SELECT id, bank_name, account_number, currency FROM recipients WHERE user_id = $1", userID)
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
+			return fmt.Errorf("list recipients: query: %w", err)
 		}
 		defer rows.Close()
 
@@ -129,103 +203,105 @@ func main() {
 		recs := []Recipient{}
 		for rows.Next() {
 			var rec Recipient
-			_ = rows.Scan(&rec.ID, &rec.BankName, &rec.AccountNumber, &rec.Currency)
+			if err := rows.Scan(&rec.ID, &rec.BankName, &rec.AccountNumber, &rec.Currency); err != nil {
+				return fmt.Errorf("list recipients: scan: %w", err)
+			}
 			recs = append(recs, rec)
 		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("list recipients: read rows: %w", err)
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"recipients": recs})
-	})
+		return nil
+	}))
 
-	mux.HandleFunc("GET /api/transfers", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/transfers", withUser(func(w http.ResponseWriter, r *http.Request, userID string) error {
 		rows, err := conn.Query(`
-			SELECT id, recipient_id, amount_minor, fee_minor, exchange_rate, payout_amount_minor, status, COALESCE(provider_ref, '')
-			FROM transfers WHERE user_id = $1 ORDER BY created_at DESC LIMIT 25`, getUserID(r))
+			SELECT t.id, t.recipient_id, w.currency, t.amount_minor, t.fee_minor, t.exchange_rate, t.payout_amount_minor,
+				t.status, COALESCE(t.provider_ref, ''), r.bank_name, r.account_number, r.currency
+			FROM transfers t
+			JOIN wallets w ON w.id = t.wallet_id AND w.user_id = t.user_id
+			JOIN recipients r ON r.id = t.recipient_id AND r.user_id = t.user_id
+			WHERE t.user_id = $1 ORDER BY t.created_at DESC LIMIT 25`, userID)
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
+			return fmt.Errorf("list transfers: query: %w", err)
 		}
 		defer rows.Close()
 
+		type TransferRecipient struct {
+			BankName      string `json:"bank_name"`
+			AccountNumber string `json:"account_number"`
+			Currency      string `json:"currency"`
+		}
 		type TransferRow struct {
 			ID           string            `json:"id"`
 			RecipientID  string            `json:"recipient_id"`
+			Currency     string            `json:"currency"`
 			Amount       float64           `json:"amount"`
 			Fee          float64           `json:"fee"`
 			ExchangeRate float64           `json:"exchange_rate"`
 			PayoutAmount float64           `json:"payout_amount"`
 			Status       string            `json:"status"`
 			ProviderRef  string            `json:"provider_ref"`
-			Recipient    map[string]string `json:"recipient,omitempty"`
+			Recipient    TransferRecipient `json:"recipient"`
 		}
 		list := []TransferRow{}
 		for rows.Next() {
 			var t TransferRow
 			var amountMinor, feeMinor, payoutMinor int64
-			_ = rows.Scan(&t.ID, &t.RecipientID, &amountMinor, &feeMinor, &t.ExchangeRate, &payoutMinor, &t.Status, &t.ProviderRef)
+			if err := rows.Scan(&t.ID, &t.RecipientID, &t.Currency, &amountMinor, &feeMinor, &t.ExchangeRate, &payoutMinor,
+				&t.Status, &t.ProviderRef, &t.Recipient.BankName, &t.Recipient.AccountNumber, &t.Recipient.Currency); err != nil {
+				return fmt.Errorf("list transfers: scan: %w", err)
+			}
 			t.Amount, t.Fee, t.PayoutAmount = service.ToMajor(amountMinor), service.ToMajor(feeMinor), service.ToMajor(payoutMinor)
 			list = append(list, t)
 		}
-
-		for i := range list {
-			var bankName, accNum, curr string
-			err := conn.QueryRow("SELECT bank_name, account_number, currency FROM recipients WHERE id = $1", list[i].RecipientID).
-				Scan(&bankName, &accNum, &curr)
-			if err == nil {
-				list[i].Recipient = map[string]string{
-					"bank_name":      bankName,
-					"account_number": accNum,
-					"currency":       curr,
-				}
-			}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("list transfers: read rows: %w", err)
 		}
-
 		writeJSON(w, http.StatusOK, map[string]any{"transfers": list})
-	})
+		return nil
+	}))
 
-	mux.HandleFunc("POST /api/quotes", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/quotes", withUser(func(w http.ResponseWriter, r *http.Request, userID string) error {
 		var req struct {
 			FromCurrency string  `json:"fromCurrency"`
 			ToCurrency   string  `json:"toCurrency"`
 			Amount       float64 `json:"amount"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-			return
+		if err := parseJSON(r.Body, &req); err != nil {
+			return err
 		}
-
 		amountMinor, err := service.ToMinor(req.Amount)
 		if err != nil {
-			writeServiceError(w, err)
-			return
+			return err
 		}
 
-		quote, err := service.CreateQuote(conn, quoteCache, getUserID(r), req.FromCurrency, req.ToCurrency, amountMinor)
+		quote, err := service.CreateQuote(conn, quoteCache, userID, req.FromCurrency, req.ToCurrency, amountMinor)
 		if err != nil {
-			writeServiceError(w, err)
-			return
+			return err
 		}
 		writeJSON(w, http.StatusOK, quote)
-	})
+		return nil
+	}))
 
-	mux.HandleFunc("POST /api/transfers", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/transfers", withUser(func(w http.ResponseWriter, r *http.Request, userID string) error {
 		var req struct {
 			SenderWalletID string  `json:"senderWalletId"`
 			RecipientID    string  `json:"recipientId"`
 			QuoteID        string  `json:"quoteId"`
 			Amount         float64 `json:"amount"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-			return
+		if err := parseJSON(r.Body, &req); err != nil {
+			return err
 		}
-
 		amountMinor, err := service.ToMinor(req.Amount)
 		if err != nil {
-			writeServiceError(w, err)
-			return
+			return err
 		}
 
 		transfer, created, err := service.ExecuteTransfer(conn, service.TransferInput{
-			UserID:         getUserID(r),
+			UserID:         userID,
 			SenderWalletID: req.SenderWalletID,
 			RecipientID:    req.RecipientID,
 			QuoteID:        req.QuoteID,
@@ -233,8 +309,7 @@ func main() {
 			IdempotencyKey: r.Header.Get("Idempotency-Key"),
 		})
 		if err != nil {
-			writeServiceError(w, err)
-			return
+			return err
 		}
 
 		status := http.StatusOK
@@ -242,49 +317,43 @@ func main() {
 			status = http.StatusCreated
 		}
 		writeJSON(w, status, map[string]any{"transfer": transfer})
-	})
+		return nil
+	}))
 
-	mux.HandleFunc("POST /webhooks/payout", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /webhooks/payout", handle(func(w http.ResponseWriter, r *http.Request) error {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return fmt.Errorf("read webhook: %w: %w", err, &service.Error{Kind: service.ErrInvalidInput, Message: "unreadable body"})
+		}
+		if !validSignature(body, r.Header.Get("X-Signature"), webhookSecret) {
+			return &service.Error{Kind: errUnauthorized, Message: "invalid signature"}
+		}
+
 		var req struct {
 			TransferID  string `json:"transferId"`
 			ProviderRef string `json:"providerRef"`
 			Status      string `json:"status"`
 		}
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-			return
+		if err := parseJSON(bytes.NewReader(body), &req); err != nil {
+			return err
 		}
-		if !validSignature(body, r.Header.Get("X-Signature"), webhookSecret) {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid signature"})
-			return
-		}
-		if err := json.Unmarshal(body, &req); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-			return
-		}
-		if _, err := uuid.Parse(req.TransferID); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "transferId is missing or malformed"})
-			return
-		}
-		if req.Status != service.StatusCompleted && req.Status != service.StatusFailed {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported status"})
-			return
-		}
-
-		_, err = service.UpdateStatus(conn, req.TransferID, req.Status, req.ProviderRef,
-			service.StatusPending, service.StatusSubmitted, service.StatusUnknown)
-		if err != nil {
-			writeServiceError(w, err)
-			return
+		if err := service.SettleTransfer(conn, req.TransferID, req.Status, req.ProviderRef); err != nil {
+			return err
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"received": true})
-	})
+		return nil
+	}))
 
-	port := os.Getenv("PORT")
-	if port == "" {
-		port = "4000"
+	port := envOr("PORT", "4000")
+	server := &http.Server{
+		Addr:              ":" + port,
+		Handler:           withRequestID(withCORS(envOr("CORS_ORIGIN", "http://localhost:3000"), mux)),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		// Must stay above the 10s provider timeout, or slow sends lose their response.
+		WriteTimeout: 30 * time.Second,
+		IdleTimeout:  60 * time.Second,
 	}
-	log.Printf("Grey Go API listening on http://localhost:%s", port)
-	log.Fatal(http.ListenAndServe(":"+port, withCORS(mux)))
+	slog.Info("Grey Go API listening", "port", port)
+	return server.ListenAndServe()
 }

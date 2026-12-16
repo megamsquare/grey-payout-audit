@@ -2,13 +2,13 @@ package db
 
 import (
 	"database/sql"
-	"log"
+	"fmt"
 	"os"
 
 	_ "github.com/lib/pq"
 )
 
-func Connect() *sql.DB {
+func Connect() (*sql.DB, error) {
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
 		dsn = "postgres://grey@localhost:5432/grey_payouts?sslmode=disable"
@@ -16,20 +16,20 @@ func Connect() *sql.DB {
 
 	conn, err := sql.Open("postgres", dsn)
 	if err != nil {
-		log.Fatalf("failed to open db: %v", err)
+		return nil, fmt.Errorf("Connect: open: %w", err)
 	}
 
 	conn.SetMaxOpenConns(10)
 	conn.SetMaxIdleConns(5)
 
 	if err := conn.Ping(); err != nil {
-		log.Fatalf("failed to ping db: %v", err)
+		return nil, fmt.Errorf("Connect: ping: %w", err)
 	}
 
-	return conn
+	return conn, nil
 }
 
-func MigrateAndSeed(db *sql.DB) {
+func MigrateAndSeed(db *sql.DB) error {
 	schema := `
 	CREATE TABLE IF NOT EXISTS users (
 		id UUID PRIMARY KEY,
@@ -116,10 +116,14 @@ func MigrateAndSeed(db *sql.DB) {
 		IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'wallets_one_per_currency') THEN
 			ALTER TABLE wallets ADD CONSTRAINT wallets_one_per_currency UNIQUE (user_id, currency);
 		END IF;
-	END $$;`
+	END $$;
+
+	CREATE INDEX IF NOT EXISTS transfers_user_created_idx ON transfers (user_id, created_at DESC);
+	CREATE INDEX IF NOT EXISTS wallets_user_idx ON wallets (user_id);
+	CREATE INDEX IF NOT EXISTS fx_quotes_user_idx ON fx_quotes (user_id);`
 
 	if _, err := db.Exec(schema); err != nil {
-		log.Fatalf("migration failed: %v", err)
+		return fmt.Errorf("MigrateAndSeed: migrate: %w", err)
 	}
 
 	seed := `
@@ -139,6 +143,7 @@ func MigrateAndSeed(db *sql.DB) {
 	ON CONFLICT (id) DO NOTHING;`
 
 	if _, err := db.Exec(seed); err != nil {
-		log.Fatalf("seed failed: %v", err)
+		return fmt.Errorf("MigrateAndSeed: seed: %w", err)
 	}
+	return nil
 }

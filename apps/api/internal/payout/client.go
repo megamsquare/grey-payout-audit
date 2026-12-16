@@ -37,26 +37,26 @@ func SendPayout(req PayoutRequest) (*PayoutResponse, error) {
 
 	body, err := json.Marshal(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("SendPayout: encode request: %w", err)
 	}
 
 	resp, err := client.Post(baseURL+"/v1/payouts", "application/json", bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("SendPayout: call provider: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		raw, _ := io.ReadAll(resp.Body)
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		if isRejection(resp.StatusCode) {
-			return nil, fmt.Errorf("%w (%d): %s", ErrRejected, resp.StatusCode, string(raw))
+			return nil, fmt.Errorf("SendPayout: %w (%d): %s", ErrRejected, resp.StatusCode, string(raw))
 		}
-		return nil, fmt.Errorf("payout provider failed (%d): %s", resp.StatusCode, string(raw))
+		return nil, fmt.Errorf("SendPayout: provider failed (%d): %s", resp.StatusCode, string(raw))
 	}
 
 	var out PayoutResponse
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("SendPayout: decode reply: %w", err)
 	}
 	return &out, nil
 }
