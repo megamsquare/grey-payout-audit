@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
+	"grey-payout-api/internal/cache"
 	"grey-payout-api/internal/events"
 	"grey-payout-api/internal/payout"
 )
@@ -70,26 +71,61 @@ func ToMajor(minor int64) float64 {
 	return float64(minor) / 100
 }
 
-func PayoutMinor(amountMinor int64, rate float64) int64 {
-	return int64(math.Round(float64(amountMinor) * rate))
+type Quote struct {
+	ID           string    `json:"quoteId"`
+	Rate         float64   `json:"rate"`
+	Fee          float64   `json:"fee"`
+	PayoutAmount float64   `json:"payoutAmount"`
+	ExpiresAt    time.Time `json:"expiresAt"`
 }
 
-type quote struct {
+// CreateQuote fixes the rate, fee and payout that a transfer using this quote will get.
+func CreateQuote(db *sql.DB, rates *cache.QuoteCache, userID, fromCurrency, toCurrency string, amountMinor int64) (*Quote, error) {
+	rate, ok := rates.Get(fromCurrency + ":" + toCurrency)
+	if !ok {
+		return nil, fmt.Errorf("%w: unsupported currency pair", ErrInvalidInput)
+	}
+
+	// The fee is 1% capped at 6.00, plus 1.50. Amounts are positive, so both roundings are half-up.
+	feeMinor := min((amountMinor+50)/100, 600) + 150
+	payoutMinor := int64(math.Round(float64(amountMinor) * rate))
+	q := &Quote{
+		ID:           uuid.NewString(),
+		Rate:         rate,
+		Fee:          ToMajor(feeMinor),
+		PayoutAmount: ToMajor(payoutMinor),
+		ExpiresAt:    time.Now().UTC().Add(30 * time.Second),
+	}
+
+	_, err := db.Exec(`
+		INSERT INTO fx_quotes (
+			id, user_id, from_currency, to_currency, rate, amount_minor, fee_minor, payout_amount_minor, expires_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+		q.ID, userID, fromCurrency, toCurrency, rate, amountMinor, feeMinor, payoutMinor, q.ExpiresAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return q, nil
+}
+
+type quoteTerms struct {
 	fromCurrency string
 	toCurrency   string
 	rate         float64
 	feeMinor     int64
+	payoutMinor  int64
 }
 
-func loadQuote(tx *sql.Tx, in TransferInput) (*quote, error) {
-	var q quote
+func loadQuote(tx *sql.Tx, in TransferInput) (*quoteTerms, error) {
+	var q quoteTerms
 	var amountMinor int64
 	var expiresAt time.Time
 	var usedAt sql.NullTime
 	err := tx.QueryRow(`
-		SELECT from_currency, to_currency, rate, amount_minor, fee_minor, expires_at, used_at
+		SELECT from_currency, to_currency, rate, amount_minor, fee_minor, payout_amount_minor, expires_at, used_at
 		FROM fx_quotes WHERE id = $1 AND user_id = $2 FOR UPDATE`, in.QuoteID, in.UserID).
-		Scan(&q.fromCurrency, &q.toCurrency, &q.rate, &amountMinor, &q.feeMinor, &expiresAt, &usedAt)
+		Scan(&q.fromCurrency, &q.toCurrency, &q.rate, &amountMinor, &q.feeMinor, &q.payoutMinor, &expiresAt, &usedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("quote %w", ErrNotFound)
 	}
@@ -228,13 +264,12 @@ func reserveTransfer(db *sql.DB, in TransferInput) (string, *payout.PayoutReques
 		return "", nil, err
 	}
 
-	payoutMinor := PayoutMinor(in.AmountMinor, q.rate)
 	_, err = tx.Exec(`
 		INSERT INTO transfers (
 			id, user_id, wallet_id, recipient_id, amount_minor, fee_minor, exchange_rate, payout_amount_minor, status
 		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
 		transferID, in.UserID, in.SenderWalletID, in.RecipientID,
-		in.AmountMinor, q.feeMinor, q.rate, payoutMinor, StatusPending,
+		in.AmountMinor, q.feeMinor, q.rate, q.payoutMinor, StatusPending,
 	)
 	if err != nil {
 		return "", nil, err
@@ -245,7 +280,7 @@ func reserveTransfer(db *sql.DB, in TransferInput) (string, *payout.PayoutReques
 	}
 	return transferID, &payout.PayoutRequest{
 		Reference:     transferID,
-		Amount:        ToMajor(payoutMinor),
+		Amount:        ToMajor(q.payoutMinor),
 		Currency:      recCurrency,
 		AccountNumber: recAccount,
 	}, nil

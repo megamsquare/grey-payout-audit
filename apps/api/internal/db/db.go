@@ -64,6 +64,7 @@ func MigrateAndSeed(db *sql.DB) {
 		ADD COLUMN IF NOT EXISTS user_id UUID REFERENCES users(id),
 		ADD COLUMN IF NOT EXISTS amount_minor BIGINT,
 		ADD COLUMN IF NOT EXISTS fee_minor BIGINT,
+		ADD COLUMN IF NOT EXISTS payout_amount_minor BIGINT,
 		ADD COLUMN IF NOT EXISTS used_at TIMESTAMPTZ;
 
 	CREATE TABLE IF NOT EXISTS transfers (

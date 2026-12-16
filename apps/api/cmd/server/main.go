@@ -8,10 +8,8 @@ import (
 	"errors"
 	"io"
 	"log"
-	"math"
 	"net/http"
 	"os"
-	"time"
 
 	"github.com/google/uuid"
 	"grey-payout-api/internal/cache"
@@ -199,31 +197,12 @@ func main() {
 			return
 		}
 
-		rate, ok := quoteCache.Get(req.FromCurrency + ":" + req.ToCurrency)
-		if !ok {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported currency pair"})
-			return
-		}
-		feeMinor := int64(math.Min(math.Round(float64(amountMinor)*0.01), 600)) + 150
-		quoteID := uuid.NewString()
-		expiresAt := time.Now().UTC().Add(30 * time.Second)
-
-		_, err = conn.Exec(
-			"INSERT INTO fx_quotes (id, user_id, from_currency, to_currency, rate, amount_minor, fee_minor, expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
-			quoteID, getUserID(r), req.FromCurrency, req.ToCurrency, rate, amountMinor, feeMinor, expiresAt,
-		)
+		quote, err := service.CreateQuote(conn, quoteCache, getUserID(r), req.FromCurrency, req.ToCurrency, amountMinor)
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			writeServiceError(w, err)
 			return
 		}
-
-		writeJSON(w, http.StatusOK, map[string]any{
-			"quoteId":      quoteID,
-			"rate":         rate,
-			"fee":          service.ToMajor(feeMinor),
-			"payoutAmount": service.ToMajor(service.PayoutMinor(amountMinor, rate)),
-			"expiresAt":    expiresAt,
-		})
+		writeJSON(w, http.StatusOK, quote)
 	})
 
 	mux.HandleFunc("POST /api/transfers", func(w http.ResponseWriter, r *http.Request) {
