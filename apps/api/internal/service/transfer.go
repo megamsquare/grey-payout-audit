@@ -45,6 +45,7 @@ var (
 	ErrNotFound          = errors.New("not found")
 	ErrInsufficientFunds = errors.New("insufficient funds")
 	ErrKeyReused         = errors.New("Idempotency-Key was already used for a different request")
+	ErrAlreadySettled    = errors.New("transfer status can no longer change")
 )
 
 const (
@@ -198,7 +199,7 @@ func ExecuteTransfer(db *sql.DB, in TransferInput) (t *Transfer, created bool, e
 	}
 
 	t, err = UpdateStatus(db, transferID, status, providerRef, StatusPending)
-	if errors.Is(err, ErrNotFound) {
+	if errors.Is(err, ErrAlreadySettled) {
 		// The provider's webhook settled the transfer first.
 		t, err = loadTransfer(db, transferID)
 	}
@@ -344,6 +345,13 @@ func UpdateStatus(db *sql.DB, transferID, status, providerRef string, from ...st
 		status, providerRef, transferID, pq.Array(from),
 	).Scan(&walletID, &debitMinor)
 	if errors.Is(err, sql.ErrNoRows) {
+		var exists bool
+		if err := tx.QueryRow("SELECT EXISTS (SELECT 1 FROM transfers WHERE id = $1)", transferID).Scan(&exists); err != nil {
+			return nil, err
+		}
+		if exists {
+			return nil, ErrAlreadySettled
+		}
 		return nil, fmt.Errorf("transfer %w", ErrNotFound)
 	}
 	if err != nil {

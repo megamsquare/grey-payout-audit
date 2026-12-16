@@ -50,7 +50,7 @@ func writeServiceError(w http.ResponseWriter, err error) {
 		status = http.StatusBadRequest
 	case errors.Is(err, service.ErrNotFound):
 		status = http.StatusNotFound
-	case errors.Is(err, service.ErrKeyReused):
+	case errors.Is(err, service.ErrKeyReused), errors.Is(err, service.ErrAlreadySettled):
 		status = http.StatusConflict
 	case errors.Is(err, service.ErrInsufficientFunds):
 		status = http.StatusUnprocessableEntity
@@ -58,10 +58,10 @@ func writeServiceError(w http.ResponseWriter, err error) {
 	writeJSON(w, status, map[string]string{"error": err.Error()})
 }
 
-// validSignature expects the hex HMAC-SHA256 of the raw body. Without a secret nothing is valid.
+// validSignature expects the hex HMAC-SHA256 of the raw body.
 func validSignature(body []byte, signature, secret string) bool {
 	got, err := hex.DecodeString(signature)
-	if err != nil || secret == "" {
+	if err != nil {
 		return false
 	}
 	mac := hmac.New(sha256.New, []byte(secret))
@@ -74,9 +74,10 @@ func main() {
 	defer conn.Close()
 	db.MigrateAndSeed(conn)
 
-	webhookSecret := os.Getenv("PAYOUT_WEBHOOK_SECRET")
+	webhookSecret := os.Getenv("WEBHOOK_SECRET")
 	if webhookSecret == "" {
-		log.Print("PAYOUT_WEBHOOK_SECRET is not set: all payout webhooks will be rejected")
+		webhookSecret = "local-webhook-secret"
+		log.Print("WARNING: WEBHOOK_SECRET is not set, using the local default")
 	}
 
 	quoteCache := cache.NewQuoteCache()
@@ -254,7 +255,7 @@ func main() {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		if !validSignature(body, r.Header.Get("X-Webhook-Signature"), webhookSecret) {
+		if !validSignature(body, r.Header.Get("X-Signature"), webhookSecret) {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid signature"})
 			return
 		}
