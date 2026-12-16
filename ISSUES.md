@@ -1,6 +1,6 @@
 # Payout audit: issues and fixes
 
-Line numbers refer to the starting commit `2acae26`, unless an entry says otherwise. Issues 7, 8 and 28 were introduced by the first hardening commit, `439a0fa`, so their line numbers refer to that commit.
+Line numbers refer to the starting commit `2acae26`, unless an entry says otherwise. Issues 7, 8 and 28 were introduced by the first hardening commit, `f60a7bd`, so their line numbers refer to that commit.
 
 Short file names used below:
 
@@ -25,7 +25,7 @@ Short file names used below:
 - Why it matters: A payout cannot be undone by a database rollback.
 - What it could cause: A user sends $100. The provider pays out 158,050 NGN but replies 504. The wallet goes back to $1,000 and the money is lost.
 - Fix: The debit and a PENDING transfer are committed first. The provider is called after that, outside any transaction. The result is saved in a second transaction.
-- Commit: `439a0fa`
+- Commit: `f60a7bd`
 
 #### 2. No ownership check on wallets and recipients
 
@@ -34,7 +34,7 @@ Short file names used below:
 - Why it matters: Anyone who knew a wallet id could spend from it.
 - What it could cause: Ada sends $1,000 from Tunde's $5,000 wallet to her own recipient.
 - Fix: Both lookups and the debit include `user_id`. No match returns 404.
-- Commit: `439a0fa`
+- Commit: `f60a7bd`
 
 #### 3. Amount, fee and rate trusted from the request
 
@@ -43,7 +43,7 @@ Short file names used below:
 - Why it matters: The client could choose its own price, or add money to a wallet.
 - What it could cause: A request for -$500 with no fee turns a $1,000 balance into $1,500.
 - Fix: The amount must be above 0. The rate and fee come only from the stored quote.
-- Commit: `439a0fa`
+- Commit: `f60a7bd`
 
 #### 4. Parallel sends could overdraw a wallet
 
@@ -52,7 +52,7 @@ Short file names used below:
 - Why it matters: The wallet could go below zero.
 - What it could cause: A wallet has $1,000. Two parallel $600 sends, each with a $7.50 fee, both pass. The balance ends at -$215.
 - Fix: One atomic update checks the balance and debits it. No row changed returns 422.
-- Commit: `439a0fa`
+- Commit: `f60a7bd`
 
 #### 5. Idempotency keys kept in memory
 
@@ -61,7 +61,7 @@ Short file names used below:
 - Why it matters: A repeated request could pay twice, and one user could receive another user's transfer details.
 - What it could cause: Two parallel $100 requests with the same key are both sent. The wallet loses $205 instead of $102.50.
 - Fix: Keys are stored in the `idempotency_keys` table, unique per user, and claimed before the debit. The same body returns the original transfer. A different body returns 409.
-- Commit: `439a0fa`
+- Commit: `f60a7bd`
 
 #### 6. Webhook had no signature check
 
@@ -70,27 +70,27 @@ Short file names used below:
 - Why it matters: Transfer status decides whether money is treated as sent or failed.
 - What it could cause: An attacker marks a failed $500 transfer as COMPLETED, so nobody looks into it.
 - Fix: The webhook checks an HMAC-SHA256 signature of the raw body. A bad or missing signature returns 401. Final transfers cannot change.
-- Commit: `439a0fa`, with the agreed header and secret name in `96323bb`
+- Commit: `f60a7bd`, with the agreed header and secret name in `549a208`
 
 ### High
 
 #### 7. Provider status ignored
 
-- Where: `transfer.go`, `ExecuteTransfer` (lines 147-158 in `439a0fa`)
+- Where: `transfer.go`, `ExecuteTransfer` (lines 147-158 in `f60a7bd`)
 - What was wrong: Every accepted payout was saved as SUBMITTED, even when the provider said COMPLETED.
 - Why it matters: Finished transfers never looked finished.
 - What it could cause: A $50 transfer is paid at once but shows as still processing. The user sends another $50.
 - Fix: COMPLETED is saved as COMPLETED and QUEUED as SUBMITTED. Any other accepted reply is UNKNOWN.
-- Commit: `acd0392`
+- Commit: `130b563`
 
 #### 8. Wrong webhook header and secret name
 
-- Where: `main.go`, `run` setup and webhook handler (lines 79 and 278 in `439a0fa`)
+- Where: `main.go`, `run` setup and webhook handler (lines 79 and 278 in `f60a7bd`)
 - What was wrong: The code read `X-Webhook-Signature` and `PAYOUT_WEBHOOK_SECRET`. The agreed names are `X-Signature` and `WEBHOOK_SECRET`.
 - Why it matters: Every real webhook would be refused.
 - What it could cause: The provider reports a $100 payout as FAILED and gets 401. The user's $102.50 is never refunded.
 - Fix: The agreed names are used. Outside development, the API will not start without a secret.
-- Commit: `96323bb` and `c2537c5`
+- Commit: `549a208` and `cc427e8`
 
 #### 9. Retrying after a lost response could pay twice
 
@@ -99,7 +99,7 @@ Short file names used below:
 - Why it matters: A network problem does not mean the payout failed.
 - What it could cause: A $50 send works but the response is lost. The user clicks again. Two payouts go out and the wallet loses $104 instead of $52.
 - Fix: The key and quote are kept until the API gives a definite answer (2xx or 4xx). A retry uses the same key.
-- Commit: `2d688c2`
+- Commit: `b1e371c`
 
 #### 10. Database read errors ignored
 
@@ -108,7 +108,7 @@ Short file names used below:
 - Why it matters: Wrong data looked like real data.
 - What it could cause: A wallet with $1,000 fails to read and shows as $0.00.
 - Fix: Every row read is checked, and so is the end of each list. A failure returns an error.
-- Commit: `6e058c7`
+- Commit: `2f6c51a`
 
 #### 11. Raw database errors sent to clients
 
@@ -117,7 +117,7 @@ Short file names used below:
 - Why it matters: It shows outsiders how the system is built.
 - What it could cause: A request with the user id `abc` returns a raw Postgres error about UUID syntax with a 500.
 - Fix: Clients get a short, safe message. The full error is only in the log.
-- Commit: `6e058c7`
+- Commit: `2f6c51a`
 
 #### 12. Wallet rules missing from the database
 
@@ -126,7 +126,7 @@ Short file names used below:
 - Why it matters: A bug anywhere else could save bad balances.
 - What it could cause: A wrong script takes $1,100 from a $1,000 wallet and the database accepts -$100.
 - Fix: Added `CHECK (balance_minor >= 0)` and `UNIQUE (user_id, currency)`.
-- Commit: `3d85b62`
+- Commit: `58f4f42`
 
 #### 13. Quotes were never checked
 
@@ -135,7 +135,7 @@ Short file names used below:
 - Why it matters: Quotes expire after 30 seconds to protect against rate changes.
 - What it could cause: A user gets a quote at 1,580.50, waits until the rate falls to 1,500, and still sends $100 at the old rate. Grey pays 8,050 NGN too much.
 - Fix: The quote must exist, belong to the user, be unexpired and unused, and match the amount and both currencies. It can be used once.
-- Commit: `439a0fa`
+- Commit: `f60a7bd`
 
 #### 14. Made-up rate for unknown currency pairs
 
@@ -144,7 +144,7 @@ Short file names used below:
 - Why it matters: A missing rate must stop the quote, not invent a price.
 - What it could cause: A $100 quote from USD to GBP offers 150,000 GBP.
 - Fix: An unknown pair returns 400.
-- Commit: `439a0fa`
+- Commit: `f60a7bd`
 
 #### 15. Failed payouts were not refunded
 
@@ -153,7 +153,7 @@ Short file names used below:
 - Why it matters: The user paid for a transfer that never arrived.
 - What it could cause: A $100 payout fails. The user stays $102.50 short.
 - Fix: FAILED refunds the amount and fee in the same transaction, once only.
-- Commit: `439a0fa`
+- Commit: `f60a7bd`
 
 #### 16. No timeout on provider calls
 
@@ -162,7 +162,7 @@ Short file names used below:
 - Why it matters: A slow provider could stop the whole API.
 - What it could cause: The pool has 10 connections. Ten stuck sends use them all, and nobody can load their wallet.
 - Fix: Calls time out after 10 seconds. The transfer becomes UNKNOWN and the money is held.
-- Commit: `439a0fa`
+- Commit: `f60a7bd`
 
 #### 17. Money stored as decimals
 
@@ -171,7 +171,7 @@ Short file names used below:
 - Why it matters: Floating-point numbers cannot hold most decimal amounts exactly.
 - What it could cause: Taking $0.10 from $1,000 ten times leaves 998.9999999999998, not 999. A later $999 debit is refused.
 - Fix: Money is stored as whole minor units (cents) in BIGINT columns.
-- Commit: `439a0fa`, with quotes completed in `1ff901b`
+- Commit: `f60a7bd`, with quotes completed in `849a831`
 
 #### 18. Every transfer announced as completed
 
@@ -180,7 +180,7 @@ Short file names used below:
 - Why it matters: Other systems would act on a result that had not happened.
 - What it could cause: A $100 payout is only QUEUED, but the user gets a "money sent" message. The payout then fails.
 - Fix: The event carries the real status and is published after the commit.
-- Commit: `439a0fa`, with all statuses logged in `acd0392`
+- Commit: `f60a7bd`, with all statuses logged in `130b563`
 
 ### Medium
 
@@ -191,7 +191,7 @@ Short file names used below:
 - Why it matters: The provider needs to know whether its update was applied.
 - What it could cause: A FAILED update for a $100 transfer has a wrong id. The provider gets 200, never retries, and the refund is missed.
 - Fix: An unknown id returns 404. An already final transfer returns 409.
-- Commit: `96323bb`
+- Commit: `549a208`
 
 #### 20. Only the first wallet could be used
 
@@ -200,7 +200,7 @@ Short file names used below:
 - Why it matters: Users can hold wallets in several currencies.
 - What it could cause: The first wallet is GHS. A "$100" send takes 100 GHS from it but pays out as if it were $100.
 - Fix: The page finds the user's USD wallet by its currency instead of taking the first one. Only USD is supported for now, so there is no wallet list.
-- Commit: `2d688c2` and `e443942`
+- Commit: `b1e371c` and `55db021`
 
 #### 21. One extra query per transfer
 
@@ -209,7 +209,7 @@ Short file names used below:
 - Why it matters: The page gets slower and can silently lose details.
 - What it could cause: A list of 25 transfers runs 26 queries instead of 1.
 - Fix: One query joins transfers, wallets and recipients.
-- Commit: `6e058c7`
+- Commit: `2f6c51a`
 
 #### 22. Fee and payout logic in the wrong place
 
@@ -218,7 +218,7 @@ Short file names used below:
 - Why it matters: The two results could drift apart, and fees were not rounded.
 - What it could cause: A $10.50 send has a fee of $1.605, which is not a real amount of money.
 - Fix: `CreateQuote` works out the fee and payout once, rounds half-up, and stores both. The transfer reuses them.
-- Commit: `1ff901b`
+- Commit: `849a831`
 
 #### 23. Logs could not be traced
 
@@ -227,7 +227,7 @@ Short file names used below:
 - Why it matters: Payment problems must be easy to trace.
 - What it could cause: A user reports a failed $200 send, and the logs show nothing about it.
 - Fix: Logs are JSON with the source line. Each failed request is logged once with its request id.
-- Commit: `6e058c7`
+- Commit: `2f6c51a`
 
 #### 24. Errors did not say which step failed
 
@@ -236,7 +236,7 @@ Short file names used below:
 - Why it matters: It is hard to know whether money moved before the failure.
 - What it could cause: A $100 send fails with "connection reset". Nobody can tell if it was the debit or the payout.
 - Fix: Each error names the function and step, such as `ExecuteTransfer: debit wallet`.
-- Commit: `6e058c7`
+- Commit: `2f6c51a`
 
 #### 25. Missing indexes
 
@@ -245,7 +245,7 @@ Short file names used below:
 - Why it matters: These lookups slow down as the tables grow.
 - What it could cause: With 1,000,000 transfers, showing one user's last 25 reads the whole table.
 - Fix: Added indexes on transfers and quotes. The unique rule from issue 12 covers wallets.
-- Commit: `6e058c7`, with a duplicate wallet index removed in `c2537c5`
+- Commit: `2f6c51a`, with a duplicate wallet index removed in `cc427e8`
 
 #### 26. Any website could call the API
 
@@ -254,7 +254,7 @@ Short file names used below:
 - Why it matters: Only Grey's own web app should call the API from a browser.
 - What it could cause: A page on another site reads a user's $1,000 balance if the user's browser can reach the API.
 - Fix: One allowed origin is set with `CORS_ORIGIN`. The default is `http://localhost:3000`.
-- Commit: `6e058c7`
+- Commit: `2f6c51a`
 
 #### 27. No type checking in the web build
 
@@ -263,11 +263,11 @@ Short file names used below:
 - Why it matters: Mistakes in field names reach users.
 - What it could cause: `quote.fees` is typed instead of `quote.fee`. The build passes and the page crashes when a $50 quote loads.
 - Fix: API data has types, and `npm run build` runs the type check first.
-- Commit: `2d688c2`
+- Commit: `b1e371c`
 
 #### 28. A crash can leave a transfer PENDING
 
-- Where: `transfer.go`, `reserveTransfer` (line 243 in `439a0fa`)
+- Where: `transfer.go`, `reserveTransfer` (line 243 in `f60a7bd`)
 - What was wrong: The debit is saved before the provider is called. If the API stops in between, the transfer stays PENDING.
 - Why it matters: The money is held until someone settles the transfer.
 - What it could cause: The API crashes during a $100 send. The user's $102.50 stays held with no end date.
@@ -281,7 +281,7 @@ Short file names used below:
 - Why it matters: A few bad requests could use up the server.
 - What it could cause: One 1 GB request body fills the memory and the API stops for everyone.
 - Fix: Bodies are limited to 1 MB. The server has header, read, write and idle timeouts.
-- Commit: `6e058c7`
+- Commit: `2f6c51a`
 
 #### 30. Missing user header acted as Ada
 
@@ -290,7 +290,7 @@ Short file names used below:
 - Why it matters: A gateway mistake would give access to a real account.
 - What it could cause: The gateway drops the header, and any caller can see and spend Ada's $1,000.
 - Fix: A missing or malformed header returns 401. The web app sends the header itself for local use.
-- Commit: `6e058c7` (API) and `2d688c2` (web)
+- Commit: `2f6c51a` (API) and `b1e371c` (web)
 
 ### Low
 
@@ -301,7 +301,7 @@ Short file names used below:
 - Why it matters: It looked as if rates expired, but they did not.
 - What it could cause: A developer trusts the timestamp and adds live rates. A rate of 1,580.50 from yesterday is still used today.
 - Fix: The unused parts were removed. The cache is now a simple list of fixed rates.
-- Commit: `6e058c7`
+- Commit: `2f6c51a`
 
 #### 32. A slow quote could replace a newer one
 
@@ -310,7 +310,7 @@ Short file names used below:
 - Why it matters: The user could agree to the wrong figures.
 - What it could cause: The user changes $50 to $500 but still sees 79,025 NGN instead of 790,250 NGN.
 - Fix: Changing the recipient or amount clears the quote. Late replies are ignored.
-- Commit: `2d688c2`
+- Commit: `b1e371c`
 
 #### 33. Dollar signs on every amount
 
@@ -319,7 +319,7 @@ Short file names used below:
 - Why it matters: Amounts in other currencies were shown wrongly.
 - What it could cause: A wallet with 500 GHS shows as $500.00.
 - Fix: Each amount is shown in its own currency.
-- Commit: `2d688c2`
+- Commit: `b1e371c`
 
 ## Still needs improving
 
