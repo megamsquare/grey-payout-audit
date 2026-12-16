@@ -119,7 +119,6 @@ func MigrateAndSeed(db *sql.DB) error {
 	END $$;
 
 	CREATE INDEX IF NOT EXISTS transfers_user_created_idx ON transfers (user_id, created_at DESC);
-	CREATE INDEX IF NOT EXISTS wallets_user_idx ON wallets (user_id);
 	CREATE INDEX IF NOT EXISTS fx_quotes_user_idx ON fx_quotes (user_id);`
 
 	if _, err := db.Exec(schema); err != nil {

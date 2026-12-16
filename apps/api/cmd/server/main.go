@@ -135,6 +135,15 @@ func main() {
 }
 
 func run() error {
+	webhookSecret := os.Getenv("WEBHOOK_SECRET")
+	if webhookSecret == "" {
+		if env := envOr("APP_ENV", "development"); env != "development" {
+			return fmt.Errorf("WEBHOOK_SECRET must be set when APP_ENV is %q", env)
+		}
+		webhookSecret = "local-webhook-secret"
+		slog.Warn("WEBHOOK_SECRET is not set, using the local default")
+	}
+
 	conn, err := db.Connect()
 	if err != nil {
 		return err
@@ -142,12 +151,6 @@ func run() error {
 	defer conn.Close()
 	if err := db.MigrateAndSeed(conn); err != nil {
 		return err
-	}
-
-	webhookSecret := os.Getenv("WEBHOOK_SECRET")
-	if webhookSecret == "" {
-		webhookSecret = "local-webhook-secret"
-		slog.Warn("WEBHOOK_SECRET is not set, using the local default")
 	}
 
 	quoteCache := cache.NewQuoteCache()
